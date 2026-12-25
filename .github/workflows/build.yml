@@ -1,0 +1,205 @@
+name: build
+run-name: Amethyst Horizon from ${{ inputs.publish && 'the newest nightly, published' || 'the newest nightly, draft' }}
+
+# Builds Amethyst Horizon from Horizon's newest Nightly: checks Horizon's signature, applies this
+# repository's changes, builds the game, puts it in Horizon's own archive and signs the result.
+# The release is a draft until someone has played it: launchers only see published releases.
+on:
+  schedule:
+    - cron: "23 10 * * 6"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish at once instead of leaving a draft to test"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      # Drafts are only listed to a token that may write.
+      contents: write
+    outputs:
+      build: ${{ steps.pick.outputs.build }}
+      commit: ${{ steps.pick.outputs.commit }}
+      date: ${{ steps.pick.outputs.date }}
+      rust: ${{ steps.apply.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Horizon's newest Nightly, checked against its signature
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          gh release download nightly -R horizon-rust/horizon -D work \
+            -p SHA256SUMS -p SHA256SUMS.sig -p sdk.json -p horizon-source.tar.gz -p horizon-windows-x64.zip
+          python3 scripts/release_files.py verify-upstream work nightly \
+            sdk.json horizon-source.tar.gz horizon-windows-x64.zip
+          commit=$(jq -r .build.commit work/sdk.json)
+          date=$(jq -r .build.date work/sdk.json)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ && "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "date=$date" >> "$GITHUB_OUTPUT"
+          build=true
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+            if grep -q -- "-${commit:0:7}\." <<<"$tags"; then
+              echo "::notice::${commit:0:7} has a release already"
+              build=false
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.pick.outputs.build == 'true'
+      - name: Apply Amethyst's changes
+        id: apply
+        if: steps.pick.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          git clone -q "$(jq -r .repository voice.json)" work/voice
+          git -C work/voice checkout -q "$(jq -r .commit voice.json)"
+          mkdir work/src
+          tar xzf work/horizon-source.tar.gz -C work/src --strip-components=1
+          cp work/src/Cargo.lock work/Cargo.lock.before
+          python3 scripts/apply.py work/src work/voice
+          rust=$(cat work/src/tools/ci/rust-version)
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          rustup toolchain install "$rust" --profile minimal
+          (cd work/src && RUSTFLAGS= cargo "+$rust" metadata --format-version 1 > /dev/null)
+          # The voice chat's crates are added to the lock; none of Horizon's may move.
+          if diff work/Cargo.lock.before work/src/Cargo.lock | grep '^<'; then
+            echo "::error::Horizon's own locked crates changed"; exit 1
+          fi
+          tar czf work/amethyst-horizon-source.tar.gz -C work --transform 's,^src,amethyst-horizon,' src
+      - uses: actions/upload-artifact@v4
+        if: steps.pick.outputs.build == 'true'
+        with:
+          name: source
+          path: work/amethyst-horizon-source.tar.gz
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: steps.pick.outputs.build == 'true'
+        with:
+          name: official
+          path: work/horizon-windows-x64.zip
+          compression-level: 0
+          retention-days: 3
+
+  windows:
+    needs: source
+    if: needs.source.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      # As Horizon's own release build: the C runtime linked in, and its version names kept, so
+      # servers and the mod SDK know which Horizon this is.
+      RUSTFLAGS: -C target-feature=+crt-static
+      HORIZON_VERSION: nightly-${{ needs.source.outputs.date }}
+      COMMIT: ${{ needs.source.outputs.commit }}
+      DATE: ${{ needs.source.outputs.date }}
+      RUST: ${{ needs.source.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: work
+      - name: Unpack
+        run: |
+          set -euo pipefail
+          tar --force-local -xzf work/source/amethyst-horizon-source.tar.gz -C work
+          rustup toolchain install "$RUST" --profile minimal
+      - name: Test the voice chat against this Horizon
+        working-directory: work/amethyst-horizon
+        run: cargo "+$RUST" test --locked -p amethyst-voice
+      - name: Build the game
+        working-directory: work/amethyst-horizon
+        run: |
+          set -euo pipefail
+          export HORIZON_NIGHTLY="$DATE ${COMMIT:0:7}"
+          cargo "+$RUST" build --release --locked -p horizon-official --bin horizon-official
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir dist
+          python scripts/package.py work/official/horizon-windows-x64.zip \
+            work/amethyst-horizon/target/release/horizon-official.exe dist/horizon-windows-x64.zip "$COMMIT"
+      - name: The packaged programs answer as the launcher asks them
+        run: |
+          set -euo pipefail
+          mkdir check
+          7z x -ocheck dist/horizon-windows-x64.zip > /dev/null
+          for program in horizon-client horizon-prepare; do
+            "check/horizon-windows-x64/$program.exe" --launch-api > "$program.json"
+            python -c 'import json, sys; a = json.load(open(sys.argv[1])); assert a["launch_api"].startswith("0.1."), a["launch_api"]; print(a["launch_api"], a.get("horizon"))' "$program.json"
+          done
+          grep -q "${COMMIT:0:7}" horizon-client.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game
+          path: dist/horizon-windows-x64.zip
+          compression-level: 0
+          retention-days: 14
+
+  # The only job with the signing key. It runs none of what was built.
+  release:
+    needs: [source, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{source,game}"
+          merge-multiple: true
+          path: dist
+      - name: Sign and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          COMMIT: ${{ needs.source.outputs.commit }}
+          DATE: ${{ needs.source.outputs.date }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          tag="$DATE-${COMMIT:0:7}.$GITHUB_RUN_NUMBER"
+          key="$RUNNER_TEMP/key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key")
+          python3 scripts/release_files.py sign dist "$tag" "$key" horizon-windows-x64.zip amethyst-horizon-source.tar.gz
+          {
+            echo "Built from [Horizon ${COMMIT:0:7}](https://github.com/horizon-rust/horizon/tree/$COMMIT), modified by Amethyst."
+            echo
+            echo "Horizon is by the Horizon Team and its contributors, LGPL-3.0-or-later. The complete modified source is attached."
+            echo
+            echo "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft."
+          } > notes.md
+          draft=(--draft)
+          [[ "$PUBLISH" == true ]] && draft=(--latest)
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" "${draft[@]}" \
+            --title "Amethyst Horizon $DATE · ${COMMIT:0:7}" --notes-file notes.md \
+            dist/horizon-windows-x64.zip dist/amethyst-horizon-source.tar.gz dist/SHA256SUMS dist/SHA256SUMS.sig

@@ -1,0 +1,203 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 2bded7b..bed9ef7 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -10,6 +10,8 @@ members = [
+     "crates/horizon-mod-host",
+     "crates/horizon-game",
+     "crates/horizon-official",
++    # Amethyst: the voice chat built into the game (added by amethyst-horizon).
++    "amethyst/voice",
+     "extras/mods/inventory",
+     "crates/horizon-heartbeat",
+     "crates/horizon-name-tag",
+diff --git a/crates/horizon-addresses/src/lib.rs b/crates/horizon-addresses/src/lib.rs
+index bc5636b..7cc16d0 100644
+--- a/crates/horizon-addresses/src/lib.rs
++++ b/crates/horizon-addresses/src/lib.rs
+@@ -47,6 +47,10 @@ pub const HORIZON_GITHUB_REPO: &str = "horizon-rust/horizon";
+ /// Horizon's license and issue tracker, offered by the official build's Mods screen.
+ pub const LICENSE: &str = "https://github.com/horizon-rust/horizon/blob/main/LICENSE";
+ pub const ISSUES: &str = "https://github.com/horizon-rust/horizon/issues";
++/// Amethyst: where this modified build's problems go, so Horizon's team doesn't get them.
++pub const AMETHYST_ISSUES: &str = "https://github.com/3aiya/amethyst-horizon/issues";
++/// Amethyst: the launcher that installs and starts this build.
++pub const AMETHYST_LAUNCHER: &str = "https://github.com/3aiya/amethyst-launcher/releases/latest";
+ /// The launcher's README, linked from its settings.
+ pub const LAUNCHER_README: &str =
+     "https://github.com/horizon-rust/horizon/blob/main/launcher/README.md";
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index bf5aad7..e193c7a 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -133,7 +133,7 @@ fn create_window(
+     offscreen: bool,
+ ) -> Result<Arc<Window>> {
+     let attributes =
+-        horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"));
++        horizon_client::window::with_icon(Window::default_attributes().with_title("Amethyst Horizon"));
+     // Wayland names the window by its app id, which the horizon.desktop entry matches.
+     #[cfg(target_os = "linux")]
+     let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+diff --git a/crates/horizon-client/src/game/runtime/native_window_icon.rs b/crates/horizon-client/src/game/runtime/native_window_icon.rs
+index 61b7e6d..875d949 100644
+--- a/crates/horizon-client/src/game/runtime/native_window_icon.rs
++++ b/crates/horizon-client/src/game/runtime/native_window_icon.rs
+@@ -46,14 +46,14 @@ impl Game<'_> {
+     }
+ }
+ 
+-/// The window's name before anything splitscreen adds: a mod's, else "Horizon". One for the
++/// The window's name before anything splitscreen adds: a mod's, else "Amethyst Horizon". One for the
+ /// process, as vanilla's one window is: splitscreen's players share it.
+ pub(super) fn window_title() -> String {
+     MOD_TITLE
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .clone()
+-        .unwrap_or_else(|| "Horizon".to_owned())
++        .unwrap_or_else(|| "Amethyst Horizon".to_owned())
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/horizon-client/src/game/runtime/no_resources.rs b/crates/horizon-client/src/game/runtime/no_resources.rs
+index 9025e19..59a332e 100644
+--- a/crates/horizon-client/src/game/runtime/no_resources.rs
++++ b/crates/horizon-client/src/game/runtime/no_resources.rs
+@@ -105,7 +105,7 @@ impl ApplicationHandler for Missing {
+             return;
+         }
+         let attributes =
+-            horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"))
++            horizon_client::window::with_icon(Window::default_attributes().with_title("Amethyst Horizon"))
+                 .with_inner_size(winit::dpi::LogicalSize::new(1040.0, 700.0));
+         let create = || -> Result<Arc<Window>> {
+             Ok(Arc::new(event_loop.create_window(attributes.clone())?))
+diff --git a/crates/horizon-client/src/game/runtime/split/windows.rs b/crates/horizon-client/src/game/runtime/split/windows.rs
+index 47a6a70..d67a0ec 100644
+--- a/crates/horizon-client/src/game/runtime/split/windows.rs
++++ b/crates/horizon-client/src/game/runtime/split/windows.rs
+@@ -554,7 +554,7 @@ impl<'a> Split<'a> {
+                 // Its own title for a moment: `above_menu_bar` finds it by it.
+                 Some((at, size)) => {
+                     let attributes = attributes
+-                        .with_title(format!("Horizon {key}"))
++                        .with_title(format!("Amethyst Horizon {key}"))
+                         .with_decorations(false)
+                         .with_position(at)
+                         .with_inner_size(size);
+@@ -582,7 +582,7 @@ impl<'a> Split<'a> {
+                             }
+                         }
+                     }
+-                    .with_title("Horizon")
++                    .with_title("Amethyst Horizon")
+                 }
+             };
+             let made = event_loop
+@@ -602,7 +602,7 @@ impl<'a> Split<'a> {
+                 let _ = window.request_inner_size(size);
+                 window.set_outer_position(at);
+                 #[cfg(target_os = "macos")]
+-                above_menu_bar(&format!("Horizon {key}"));
++                above_menu_bar(&format!("Amethyst Horizon {key}"));
+             }
+             match made {
+                 Ok((window, compositor)) => {
+diff --git a/crates/horizon-client/src/title/draw.rs b/crates/horizon-client/src/title/draw.rs
+index 96dc33e..5b994f5 100644
+--- a/crates/horizon-client/src/title/draw.rs
++++ b/crates/horizon-client/src/title/draw.rs
+@@ -446,7 +446,7 @@ impl Title {
+                         ];
+                     }
+                 }
+-                let version = format!("Horizon {} (Rust)", horizon_core::VANILLA_VERSION);
++                let version = format!("Amethyst Horizon {} (Rust)", horizon_core::VANILLA_VERSION);
+                 batch.text(atlas, &version, 2.0, h - 10.0, u32::MAX, true);
+                 // A nightly names its build in the top-left corner, the one spot no button reaches at any GUI
+                 // scale, so screenshots and reports say which build they come from.
+diff --git a/crates/horizon-client/src/ui_theme.rs b/crates/horizon-client/src/ui_theme.rs
+index 4e2e576..4e20f75 100644
+--- a/crates/horizon-client/src/ui_theme.rs
++++ b/crates/horizon-client/src/ui_theme.rs
+@@ -871,7 +871,7 @@ fn draw_boot_at(atlas: &HudAtlas, batch: &mut HudBatch, t: f32) {
+     let small = (size * 0.25).clamp(micro(), 18.0);
+     let block = size * 1.45 + small * 0.6 + small * 1.5;
+     let top = (ui.h - block) / 2.0;
+-    let word = "Horizon";
++    let word = "Amethyst Horizon";
+     let left = (ui.w - ui.measure(Face::SemiBold, size, word)) / 2.0;
+     let d = ui.density;
+     let fill = |ui: &mut Ui, x: f32, y: f32, w: f32, h: f32, c: u32| {
+@@ -893,8 +893,8 @@ fn draw_boot_at(atlas: &HudAtlas, batch: &mut HudBatch, t: f32) {
+         let x = left + ui.measure(Face::SemiBold, size, &word[..i]);
+         let w = ui.measure(Face::SemiBold, size, &word[i..i + ch.len_utf8()]);
+         let n = i as u32;
+-        let shows = 0.08 * n as f32;
+-        let locks = 0.55 + 0.11 * n as f32;
++        let shows = 0.03 * n as f32;
++        let locks = 0.55 + 0.044 * n as f32;
+         if t < shows {
+             continue;
+         }
+diff --git a/crates/horizon-official/Cargo.toml b/crates/horizon-official/Cargo.toml
+index b165279..43c5ece 100644
+--- a/crates/horizon-official/Cargo.toml
++++ b/crates/horizon-official/Cargo.toml
+@@ -26,6 +26,7 @@ horizon-name-tag = { path = "../horizon-name-tag" }
+ horizon-pregen = { path = "../horizon-pregen" }
+ horizon-perf-share = { path = "../horizon-perf-share" }
+ horizon-inventory = { path = "../../extras/mods/inventory" }
++amethyst-voice = { path = "../../amethyst/voice" }
+ log = "0.4"
+ 
+ [build-dependencies]
+diff --git a/crates/horizon-official/src/lib.rs b/crates/horizon-official/src/lib.rs
+index ccb49ae..c7729fa 100644
+--- a/crates/horizon-official/src/lib.rs
++++ b/crates/horizon-official/src/lib.rs
+@@ -14,9 +14,8 @@ use horizon_platform::hooks::{self, Hooks};
+ use horizon_platform::{mod_links, pages, settings};
+ 
+ /// Every Horizon part in the game, in the order its hooks run.
+-const PARTS: [&dyn Hooks; 7] = [
+-    // The anonymous "I'm playing" ping.
+-    &horizon_heartbeat::HOOKS,
++// Amethyst: without `horizon_heartbeat`, whose ping counts players of Horizon's own builds.
++const PARTS: [&dyn Hooks; 6] = [
+     // Play with Friends: `friend:` addresses join through its tunnel.
+     &horizon_friends::game::HOOKS,
+     // The official server in the player's server list.
+@@ -57,7 +56,7 @@ static MOD_LINKS: [mod_links::Links; 2] = [
+         id: "horizon",
+         license: Some(horizon_addresses::LICENSE),
+         homepage: Some(horizon_addresses::WEBSITE),
+-        issues: Some(horizon_addresses::ISSUES),
++        issues: Some(horizon_addresses::AMETHYST_ISSUES),
+     },
+ ];
+ 
+@@ -68,7 +67,7 @@ pub fn register() {
+     // icon), and the menus' look, here too for the native-mod executable, which starts the game
+     // without `horizon_game::main`.
+     horizon_game::set_icon_png(horizon_theme::ICON_PNG);
+-    horizon_game::set_launcher_download(horizon_addresses::LAUNCHER_DOWNLOAD);
++    horizon_game::set_launcher_download(horizon_addresses::AMETHYST_LAUNCHER);
+     horizon_game::give_menu_look();
+     horizon_game::register_builtin_mod(horizon_game::BuiltinMod {
+         built: horizon_inventory::BUILT,
+@@ -76,6 +75,13 @@ pub fn register() {
+         entry: horizon_inventory::entry,
+         legacy_preferences: horizon_inventory::settings::legacy_preferences,
+     });
++    // Amethyst: off until the player's mod list (which the launcher writes) switches it on.
++    horizon_game::register_builtin_mod(horizon_game::BuiltinMod {
++        built: amethyst_voice::BUILT,
++        manifest_toml: amethyst_voice::MANIFEST_TOML,
++        entry: amethyst_voice::entry,
++        legacy_preferences: |_, _, _| {},
++    });
+     let late = PARTS.into_iter().map(hooks::register);
+     let late = late.chain(STORES.into_iter().map(settings::register));
+     let late = late.chain(MOD_LINKS.iter().map(mod_links::register));

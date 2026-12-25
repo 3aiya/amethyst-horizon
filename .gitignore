@@ -1,0 +1,4 @@
+/work
+/dist
+*.pem
+__pycache__/
