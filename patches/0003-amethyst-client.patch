@@ -1,0 +1,470 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index bed9ef7..6baa3e7 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,6 +12,9 @@ members = [
+     "crates/horizon-official",
+     # Amethyst: the voice chat built into the game (added by amethyst-horizon).
+     "amethyst/voice",
++    # Amethyst Client, and what it shares with the engine.
++    "amethyst/client",
++    "amethyst/bridge",
+     "extras/mods/inventory",
+     "crates/horizon-heartbeat",
+     "crates/horizon-name-tag",
+diff --git a/crates/horizon-client-lib/Cargo.toml b/crates/horizon-client-lib/Cargo.toml
+index 7678ec4..069098a 100644
+--- a/crates/horizon-client-lib/Cargo.toml
++++ b/crates/horizon-client-lib/Cargo.toml
+@@ -16,6 +16,7 @@ horizon-game-discovery = { path = "../horizon-game-discovery" }
+ path = "../horizon-client/src/client_lib.rs"
+ 
+ [dependencies]
++amethyst-bridge = { path = "../../amethyst/bridge" }
+ horizon-guest-stack = { path = "../horizon-guest-stack" }
+ horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
+ horizon-engine-slots = { path = "../horizon-engine-slots" }
+diff --git a/crates/horizon-client-render/src/mark_sprite.rs b/crates/horizon-client-render/src/mark_sprite.rs
+index 8d5a3f4..5c7df07 100644
+--- a/crates/horizon-client-render/src/mark_sprite.rs
++++ b/crates/horizon-client-render/src/mark_sprite.rs
+@@ -4,8 +4,17 @@
+ pub const SPRITE: &str = "horizon:gui/mark";
+ const PNG: &[u8] = include_bytes!("../../horizon-client/assets/horizon/textures/gui/mark.png");
+ 
+-/// The mark as the HUD atlas takes an image.
+-pub fn image() -> std::iter::Once<(String, u32, u32, Vec<u8>)> {
+-    let (width, height, rgba) = crate::hud::decode_bytes(PNG).expect("Horizon's mark is PNG");
+-    std::iter::once((SPRITE.to_owned(), width, height, rgba))
++/// Amethyst: the community's logo, for Amethyst Client's watermark.
++const WATERMARK: &str = "horizon:gui/amethyst_watermark";
++const WATERMARK_PNG: &[u8] =
++    include_bytes!("../../horizon-client/assets/horizon/textures/gui/amethyst_watermark.png");
++
++/// The marks as the HUD atlas takes images.
++pub fn image() -> impl Iterator<Item = (String, u32, u32, Vec<u8>)> {
++    [(SPRITE, PNG), (WATERMARK, WATERMARK_PNG)]
++        .into_iter()
++        .map(|(name, png)| {
++            let (width, height, rgba) = crate::hud::decode_bytes(png).expect("a mark is PNG");
++            (name.to_owned(), width, height, rgba)
++        })
+ }
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index 0988522..9be291a 100644
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -16,6 +16,7 @@ horizon-mod-api-gen = { path = "../horizon-mod-api-gen" }
+ winresource = "0.1"
+ 
+ [dependencies]
++amethyst-bridge = { path = "../../amethyst/bridge" }
+ horizon-guest-stack = { path = "../horizon-guest-stack" }
+ horizon-cosmetics = { path = "../horizon-cosmetics" }
+ horizon-hooks = { path = "../horizon-hooks" }
+diff --git a/crates/horizon-client/src/game/interface/dialogs.rs b/crates/horizon-client/src/game/interface/dialogs.rs
+index 9641612..1210503 100644
+--- a/crates/horizon-client/src/game/interface/dialogs.rs
++++ b/crates/horizon-client/src/game/interface/dialogs.rs
+@@ -3,6 +3,9 @@
+ //! `WaitingForResponseScreen`): the screen over whatever is open (the
+ //! connecting screen in configuration), its inputs, and the actions its
+ //! buttons send back.
++#[path = "dialogs/amethyst.rs"]
++mod amethyst;
++
+ use super::Game;
+ use super::remote_chat::Behind;
+ use horizon_client::{
+@@ -36,6 +39,8 @@ struct Open {
+     selecting: Option<usize>,
+     /// Where its parts go, laid out once for each screen size.
+     layout: LayoutCache,
++    /// Amethyst: looked at for a login (`dialogs/amethyst.rs`).
++    login_seen: bool,
+ }
+ 
+ /// A dialog a clicked command closed, kept for its confirmation's no.
+@@ -277,6 +282,7 @@ impl Game<'_> {
+                 dragging: None,
+                 selecting: None,
+                 layout: LayoutCache::default(),
++                login_seen: false,
+             });
+             game.dialogs.waiting = None;
+             game.keys.clear();
+@@ -980,10 +986,14 @@ impl Game<'_> {
+         let Some(index) = action else {
+             return Ok(());
+         };
++        let amethyst = self.on_amethyst_server();
+         let Some(open) = self.dialogs.open.as_mut() else {
+             return Ok(());
+         };
+         Self::dialog_values(open);
++        if amethyst {
++            amethyst::remember(open, index);
++        }
+         let d = &open.dialog;
+         let click = d.buttons()[index]
+             .action
+diff --git a/crates/horizon-client/src/game/interface/dialogs/amethyst.rs b/crates/horizon-client/src/game/interface/dialogs/amethyst.rs
+new file mode 100644
+index 0000000..de79e43
+--- /dev/null
++++ b/crates/horizon-client/src/game/interface/dialogs/amethyst.rs
+@@ -0,0 +1,85 @@
++//! Amethyst: the login the Amethyst servers ask for with a dialog, answered with the saved password
++//! as the player would: typed into its fields and sent with its button. It can open while still
++//! connecting, before any command could be sent. The switch and the passwords are
++//! `amethyst_bridge`'s.
++use super::{Field, Game, Open};
++use amethyst_bridge::login::{self, Answer};
++use horizon_client::{dialog::InputValue, text::Text};
++
++/// The password the player typed into a login dialog, as button `index` is pressed.
++pub(super) fn remember(open: &Open, index: usize) {
++    let sends = open
++        .dialog
++        .buttons()
++        .get(index)
++        .is_some_and(|b| !login::cancels(&b.label.plain()));
++    if !sends || login::dialog_kind(&open.dialog.title.plain()).is_none() {
++        return;
++    }
++    let typed = open.values.iter().find_map(|value| match value {
++        InputValue::Text(text) if !text.trim().is_empty() => Some(text),
++        _ => None,
++    });
++    if let Some(password) = typed {
++        login::typed(password);
++    }
++}
++
++impl Game<'_> {
++    pub(in crate::game) fn on_amethyst_server(&self) -> bool {
++        amethyst_bridge::auto_login()
++            && self
++                .remote
++                .as_ref()
++                .is_some_and(|r| amethyst_bridge::is_amethyst_server(&r.session.address))
++    }
++
++    /// Answers a login dialog, once for each that opens.
++    pub(in crate::game) fn amethyst_login(&mut self) {
++        let unseen = self.dialogs.open.as_ref().is_some_and(|o| !o.login_seen);
++        if !unseen || !self.on_amethyst_server() {
++            return;
++        }
++        let Some(open) = self.dialogs.open.as_mut() else {
++            return;
++        };
++        open.login_seen = true;
++        let Some(kind) = login::dialog_kind(&open.dialog.title.plain()) else {
++            return;
++        };
++        if !open.fields.iter().any(Option::is_some) {
++            return;
++        }
++        let password = match login::asked(kind, true) {
++            Answer::Send(password) => password,
++            Answer::Tell(line) => {
++                open.dialog.title = Text::literal(line);
++                open.layout = Default::default();
++                return;
++            }
++            Answer::Nothing => return,
++        };
++        let buttons = open.dialog.buttons();
++        let labels: Vec<String> = buttons.iter().map(|b| b.label.plain()).collect();
++        let Some(index) = login::confirm_button(&labels) else {
++            return;
++        };
++        let font = &self.gui.atlas.font;
++        for field in open.fields.iter_mut().flatten() {
++            match field {
++                Field::Line(edit) => edit.set_value(&password),
++                Field::Multi(edit) => edit.set_value(font, &password),
++            }
++        }
++        Self::dialog_values(open);
++        let dialog = &open.dialog;
++        let click = dialog.buttons()[index]
++            .action
++            .as_ref()
++            .and_then(|a| a.click(&dialog.inputs, &open.values));
++        let after = dialog.after_action;
++        if let Err(e) = self.run_dialog_action(click, after) {
++            log::warn!("Amethyst Client: the login dialog wasn't answered: {e}");
++        }
++    }
++}
+diff --git a/crates/horizon-client/src/game/network/remote_chat.rs b/crates/horizon-client/src/game/network/remote_chat.rs
+index e73c1b1..8c9f39d 100644
+--- a/crates/horizon-client/src/game/network/remote_chat.rs
++++ b/crates/horizon-client/src/game/network/remote_chat.rs
+@@ -279,6 +279,12 @@ impl Game<'_> {
+     /// unsigned packet on releases that have one. Before 1.20.5 even a command
+     /// without message arguments carries the real last-seen acknowledgement.
+     pub(super) fn send_command(&mut self, command: &str) {
++        // Amethyst: a login typed by hand is remembered.
++        if self.on_amethyst_server()
++            && let Some(password) = amethyst_bridge::login::command_password(command)
++        {
++            amethyst_bridge::login::typed(password);
++        }
+         let Some(r) = self.remote.as_mut() else {
+             return;
+         };
+diff --git a/crates/horizon-client/src/game/world/server_packs.rs b/crates/horizon-client/src/game/world/server_packs.rs
+index 42dc00a..3f017ab 100644
+--- a/crates/horizon-client/src/game/world/server_packs.rs
++++ b/crates/horizon-client/src/game/world/server_packs.rs
+@@ -400,12 +400,14 @@ impl Game<'_> {
+         if !state.begin_connection(user, transferring) {
+             return;
+         }
++        amethyst_bridge::login::connecting(&state.user.0);
+         let Some(address) = address else {
+             state.address = None;
+             state.server_name = None;
+             state.packs.local_world();
+             return;
+         };
++        state.packs.joining(address);
+         let file = multiplayer::servers_file(&saves());
+         // ServerList.get: the shown entries, then the hidden ones, by the
+         // joined row's name and address together.
+@@ -443,7 +445,12 @@ impl Game<'_> {
+             self.send_pack_status(p.id, action::INVALID_URL);
+             return;
+         }
+-        let prompt = self.server_packs.packs.prompt();
++        let sha1 = parse_sha1(&p.hash);
++        let packs = &mut self.server_packs.packs;
++        if packs.take_kept(p.id, &p.url, sha1.as_deref()) {
++            return;
++        }
++        let prompt = packs.prompt();
+         if prompt != Prompt::Pending && (!p.required || prompt != Prompt::Declined) {
+             self.server_packs
+                 .packs
+@@ -526,6 +533,7 @@ impl Game<'_> {
+     /// that finished, the ones to start, a resource reload when the active
+     /// packs change, and the statuses for the server.
+     pub(super) fn tick_server_packs(&mut self) {
++        self.amethyst_login();
+         let mut notifiers = std::mem::take(&mut self.server_packs.notifiers);
+         notifiers.retain_mut(|n| n.poll(|toast| self.add_system_toast(toast)));
+         self.server_packs.notifiers = notifiers;
+diff --git a/crates/horizon-client/src/server_packs.rs b/crates/horizon-client/src/server_packs.rs
+index adc22f5..df782be 100644
+--- a/crates/horizon-client/src/server_packs.rs
++++ b/crates/horizon-client/src/server_packs.rs
+@@ -128,6 +128,8 @@ struct Pack {
+     download: Download,
+     activation: Activation,
+     accepted: bool,
++    /// Amethyst: still loaded from the server that was left, which may ask for it again.
++    kept: bool,
+ }
+ impl Pack {
+     fn remove(&mut self, reason: Removal) {
+@@ -164,6 +166,8 @@ pub struct ServerPacks {
+     /// statuses are only logged, as for a local world.
+     reporting: bool,
+     replies: Vec<(u128, i32)>,
++    /// Amethyst: the address of the server joined last, whose packs may be kept.
++    server: Option<String>,
+ }
+ impl Default for ServerPacks {
+     fn default() -> Self {
+@@ -176,6 +180,7 @@ impl Default for ServerPacks {
+             update: false,
+             reporting: false,
+             replies: Vec::new(),
++            server: None,
+         }
+     }
+ }
+@@ -220,18 +225,65 @@ impl ServerPacks {
+     }
+     /// `DownloadedPackSource.cleanupAfterDisconnect`: every pack goes, and
+     /// the next server starts from its own setting.
++    /// Amethyst: with [`amethyst_bridge::keep_packs`], the loaded ones whose hash the server gave
++    /// stay, so joining it again reloads nothing.
+     pub fn disconnect(&mut self) {
+-        self.pop_all();
++        let keep = amethyst_bridge::keep_packs();
++        for pack in &mut self.packs {
++            let loaded = pack.activation == Activation::Active && !pack.removed();
++            if keep && loaded && pack.sha1.is_some() {
++                pack.kept = true;
++            } else {
++                pack.remove(Removal::ServerRemoved);
++            }
++        }
++        self.update = true;
+         self.reporting = false;
+         self.replies.clear();
+         self.prompt = Prompt::Pending;
+     }
+ 
++    /// Amethyst: a server at `address` is joined; the packs kept from another one go.
++    pub fn joining(&mut self, address: &str) {
++        if self.server.as_deref() != Some(address) {
++            self.drop_kept();
++            self.server = Some(address.to_owned());
++        }
++    }
++    fn drop_kept(&mut self) {
++        for pack in self.packs.iter_mut().filter(|p| p.kept) {
++            pack.kept = false;
++            pack.remove(Removal::ServerRemoved);
++            self.update = true;
++        }
++    }
++    /// Amethyst: the server pushes a pack that is loaded still, byte for byte: it's told so, and
++    /// nothing is asked, downloaded or reloaded. False for any other pack.
++    pub fn take_kept(&mut self, id: u128, url: &str, sha1: Option<&str>) -> bool {
++        let same = |p: &&mut Pack| p.kept && sha1.is_some() && p.sha1.as_deref() == sha1;
++        let Some(pack) = self.packs.iter_mut().find(same) else {
++            return false;
++        };
++        pack.kept = false;
++        pack.id = id;
++        url.clone_into(&mut pack.url);
++        for status in [
++            action::ACCEPTED,
++            action::DOWNLOADED,
++            action::SUCCESSFULLY_LOADED,
++        ] {
++            self.report(id, status);
++        }
++        true
++    }
++
+     pub fn push(&mut self, id: u128, url: &str, sha1: Option<String>) {
+         if self.prompt == Prompt::Declined {
+             self.report(id, action::DECLINED);
+             return;
+         }
++        // Another pack than those kept: the server's packs changed.
++        self.drop_kept();
+         for pack in self.packs.iter_mut().filter(|p| p.id == id) {
+             pack.remove(Removal::ServerReplaced);
+         }
+@@ -246,6 +298,7 @@ impl ServerPacks {
+             download: Download::Requested,
+             activation: Activation::Inactive,
+             accepted: false,
++            kept: false,
+         });
+         if self.prompt == Prompt::Allowed {
+             self.accept(self.packs.len() - 1);
+@@ -274,6 +327,7 @@ impl ServerPacks {
+             download: Download::Done,
+             activation: Activation::Inactive,
+             accepted: false,
++            kept: false,
+         });
+         if self.prompt == Prompt::Allowed {
+             self.accept(self.packs.len() - 1);
+@@ -290,13 +344,15 @@ impl ServerPacks {
+         self.report(id, action::ACCEPTED);
+     }
+     pub fn pop(&mut self, id: u128) {
+-        if let Some(pack) = self.packs.iter_mut().find(|p| !p.removed() && p.id == id) {
++        let named = |p: &&mut Pack| !p.removed() && !p.kept && p.id == id;
++        if let Some(pack) = self.packs.iter_mut().find(named) {
+             pack.remove(Removal::ServerRemoved);
+             self.update = true;
+         }
+     }
++    /// Amethyst: not the kept ones, as servers clear what they never sent before pushing theirs.
+     pub fn pop_all(&mut self) {
+-        for pack in &mut self.packs {
++        for pack in self.packs.iter_mut().filter(|p| !p.kept) {
+             pack.remove(Removal::ServerRemoved);
+         }
+         self.update = true;
+@@ -314,6 +370,7 @@ impl ServerPacks {
+     /// `rejectServerPacks`: the prompt said no (or the server is Disabled).
+     pub fn reject(&mut self) {
+         self.prompt = Prompt::Declined;
++        self.drop_kept();
+         for pack in self.packs.iter_mut().filter(|p| !p.accepted) {
+             pack.remove(Removal::Declined);
+         }
+@@ -510,6 +567,42 @@ impl ServerPacks {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn a_kept_pack_is_taken_again_without_a_reload_until_it_changes() {
++        amethyst_bridge::set_keep_packs(true);
++        let sha = |c: &str| Some(c.repeat(40));
++        let mut packs = ServerPacks::default();
++        packs.joining("one");
++        packs.connect(Prompt::Allowed);
++        packs.push(1, "http://a", sha("a"));
++        packs.tick();
++        packs.downloaded(Batch {
++            downloaded: vec![(1, "a.zip".into())],
++            failed: Vec::new(),
++        });
++        assert!(packs.tick().reload.is_some());
++        packs.reloaded(true);
++        packs.disconnect();
++        amethyst_bridge::set_keep_packs(false);
++        assert_eq!(packs.tick(), Tick::default(), "it stays loaded");
++
++        // The same server again, under a new id and after clearing: nothing to do.
++        packs.joining("one");
++        packs.connect(Prompt::Pending);
++        packs.pop_all();
++        assert!(!packs.take_kept(2, "http://a", None));
++        assert!(packs.take_kept(2, "http://a", sha("a").as_deref()));
++        assert_eq!(packs.take_replies(), [(2, 3), (2, 4), (2, 0)]);
++        assert_eq!(packs.tick(), Tick::default());
++
++        // Another server: it goes.
++        amethyst_bridge::set_keep_packs(true);
++        packs.disconnect();
++        amethyst_bridge::set_keep_packs(false);
++        packs.joining("two");
++        assert_eq!(packs.tick().reload, Some(Vec::new()));
++    }
+     use action::*;
+ 
+     fn ok(id: u128) -> Batch {
+diff --git a/crates/horizon-official/Cargo.toml b/crates/horizon-official/Cargo.toml
+index 43c5ece..d474222 100644
+--- a/crates/horizon-official/Cargo.toml
++++ b/crates/horizon-official/Cargo.toml
+@@ -27,6 +27,7 @@ horizon-pregen = { path = "../horizon-pregen" }
+ horizon-perf-share = { path = "../horizon-perf-share" }
+ horizon-inventory = { path = "../../extras/mods/inventory" }
+ amethyst-voice = { path = "../../amethyst/voice" }
++amethyst-client = { path = "../../amethyst/client" }
+ log = "0.4"
+ 
+ [build-dependencies]
+diff --git a/crates/horizon-official/src/lib.rs b/crates/horizon-official/src/lib.rs
+index c7729fa..4953a55 100644
+--- a/crates/horizon-official/src/lib.rs
++++ b/crates/horizon-official/src/lib.rs
+@@ -82,6 +82,12 @@ pub fn register() {
+         entry: amethyst_voice::entry,
+         legacy_preferences: |_, _, _| {},
+     });
++    horizon_game::register_builtin_mod(horizon_game::BuiltinMod {
++        built: amethyst_client::BUILT,
++        manifest_toml: amethyst_client::MANIFEST_TOML,
++        entry: amethyst_client::entry,
++        legacy_preferences: |_, _, _| {},
++    });
+     let late = PARTS.into_iter().map(hooks::register);
+     let late = late.chain(STORES.into_iter().map(settings::register));
+     let late = late.chain(MOD_LINKS.iter().map(mod_links::register));

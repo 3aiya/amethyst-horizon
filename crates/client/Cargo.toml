@@ -1,0 +1,15 @@
+[package]
+name = "amethyst-client"
+version = "1.0.2"
+edition = "2024"
+license = "LGPL-3.0-or-later"
+description = "Amethyst Client for Horizon: HUD modules, macros, scoreboard, chat and login, built into the game."
+
+[dependencies]
+amethyst-bridge = { path = "../bridge" }
+mod_api = { package = "horizon-mod-api", path = "../../crates/horizon-mod-api" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+log = "0.4"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
