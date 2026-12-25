@@ -19,10 +19,10 @@ use config::Config;
 use mod_api::text::{TextContent, TextStyle};
 use mod_api::{
     ClientChatReceivedEvent, ClientHost, ClientTickPreEvent, ConfigPath, Flow, GuiLayerPreEvent,
-    Hooks, KeyRegistration, Registrar, RegistrationContext, RenderGuiPostEvent,
-    ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderPostEvent, Text,
+    Hooks, InputKeyEvent, KeyAction, KeyRegistration, Registrar, RegistrationContext,
+    RenderGuiPostEvent, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, Text,
 };
 use modules::{MODULES, index};
 use regex::Regex;
@@ -57,7 +57,6 @@ struct State {
     live: hud::Live,
     menu: menu::Menu,
     menu_open: bool,
-    presses: macros::Presses,
     queue: macros::Queue,
     /// Lines for the player's chat, and logins to send, on the next tick.
     tell: Vec<String>,
@@ -76,30 +75,26 @@ impl State {
         self.config.on(index(id))
     }
 
-    /// The keys and macros of one tick in a world; returns the macro line to send.
-    fn keys(&mut self, playing: bool, down: impl Fn(&str) -> bool) -> Option<String> {
-        let module_keys = (0..MODULES.len()).map(|i| self.config.key(i));
-        let macro_keys = self.config.macros.iter().map(|m| m.key.as_str());
-        let pressed = self.presses.update(module_keys.chain(macro_keys), down);
-        // A key pressed in a screen (chat, an inventory, the menu) is that screen's.
-        if playing {
-            for i in 0..MODULES.len() {
-                if pressed.iter().any(|k| k == self.config.key(i)) {
-                    self.config.toggle(i);
-                    self.changed = true;
-                }
+    /// A key pressed in the game: its modules switch and its macros' lines wait to be sent.
+    fn pressed(&mut self, key: &str) {
+        for i in 0..MODULES.len() {
+            if self.config.key(i) == key {
+                self.config.toggle(i);
+                self.changed = true;
             }
         }
+        if self.on("macros") {
+            for m in self.config.macros.iter().filter(|m| !m.off && m.key == key) {
+                self.queue.add(m);
+            }
+        }
+    }
+
+    /// The macro line to send this tick.
+    fn next_line(&mut self) -> Option<String> {
         if !self.on("macros") {
             self.queue.clear();
             return None;
-        }
-        if playing {
-            for m in self.config.macros.iter().filter(|m| !m.off) {
-                if pressed.contains(&m.key) {
-                    self.queue.add(m);
-                }
-            }
         }
         let delay = self.config.value(index("macros"), "delay");
         self.queue.next(delay as u32)
@@ -184,14 +179,13 @@ impl Hooks for AmethystClient {
         let was_in_world = std::mem::replace(&mut s.in_world, position.is_some());
         if s.in_world != was_in_world {
             s.queue.clear();
-            s.presses = macros::Presses::default();
             s.live.join();
         }
         let mut send = None;
         if let (true, Some(at)) = (on, position) {
             let vertical = s.config.flag(index("speed"), "axes");
             s.live.moved(at, vertical);
-            send = s.keys(playing, |key| host.is_key_down(key));
+            send = s.next_line();
         }
         // A login goes before a macro, whose line then waits for the next tick.
         if s.in_world
@@ -232,6 +226,13 @@ impl Hooks for AmethystClient {
         {
             // Never the line itself: it may be a login.
             log::warn!("Amethyst Client: a message wasn't sent: {e}");
+        }
+    }
+
+    fn input_key(&self, host: &mut dyn ClientHost, event: &mut InputKeyEvent<'_>) {
+        // In the game only: a key in a screen (chat, an inventory, the menu) is that screen's.
+        if event.action == KeyAction::Press && host.playing() && host.on(MOD_ID) {
+            state().pressed(event.key);
         }
     }
 
@@ -316,8 +317,8 @@ impl Hooks for AmethystClient {
         }
         let mut guard = state();
         let s = &mut *guard;
-        // The menu draws the modules itself while they're moved.
-        if s.in_world && !(s.menu_open && s.menu.page == menu::Page::Hud) {
+        // The menu covers the screen, and draws the modules itself while they're moved.
+        if s.in_world && !s.menu_open {
             let draw = &mut *event.draw;
             hud::draw(&s.config, &mut s.live, host, draw, s.amethyst, false);
         }
@@ -442,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_toggles_its_module_and_sends_its_macro_only_in_the_game() {
+    fn a_key_toggles_its_module_and_sends_its_macro() {
         let mut s = State::default();
         let fps = index("fps");
         s.config.edit(fps).key = "key.keyboard.g".into();
@@ -451,13 +452,17 @@ mod tests {
             key: "key.keyboard.g".into(),
             ..config::Macro::default()
         });
-        assert_eq!(s.keys(true, |_| false), None);
-        assert_eq!(s.keys(true, |_| true), Some("/home".into()));
-        assert!(s.config.on(fps) && s.changed);
-        // Pressed in a chat: nothing.
-        s.keys(false, |_| false);
-        s.queue.clear();
-        assert_eq!(s.keys(false, |_| true), None);
-        assert!(s.config.on(fps));
+        s.pressed("key.keyboard.h");
+        assert_eq!((s.config.on(fps), s.next_line()), (false, None));
+        s.pressed("key.keyboard.g");
+        assert_eq!((s.config.on(fps), s.changed), (true, true));
+        assert_eq!(s.next_line(), Some("/home".into()));
+        // With Macros off a key sends nothing, and what waited goes.
+        s.pressed("key.keyboard.g");
+        s.config.toggle(index("macros"));
+        s.pressed("key.keyboard.g");
+        assert_eq!(s.next_line(), None);
+        s.config.toggle(index("macros"));
+        assert_eq!(s.next_line(), None);
     }
 }

@@ -22,9 +22,10 @@ This repository holds only the changes, not Horizon itself:
 ## Amethyst Client
 
 [Amethyst Client](https://github.com/3aiya/amethyst-client) is a Fabric mod; `crates/client` is the
-same client written again for Horizon. **Right Shift** opens its menu in a world. Its settings are in
-the game folder under `config/amethyst_client/`, and passwords for the Amethyst servers' login are
-kept there encrypted for the player's Windows account.
+same client written again for Horizon. **Right Shift** opens its menu in a world. In the game folder,
+its settings are in `horizon-mod-data/amethyst_client/client.json`, and the passwords for the
+Amethyst servers' login in `config/amethyst_client/logins.dat`, encrypted for the player's Windows
+account.
 
 The mod's accounts, Discord presence and pinned server are not here: the launcher does those.
 

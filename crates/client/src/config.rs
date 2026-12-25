@@ -1,4 +1,4 @@
-//! What the player chose: `config/amethyst_client/client.json`.
+//! What the player chose: `horizon-mod-data/amethyst_client/client.json`.
 
 use crate::modules::{MARGIN, MODULES, Place};
 use serde::{Deserialize, Serialize};
@@ -107,6 +107,11 @@ impl Config {
         let setting = &MODULES[i].settings[setting];
         let value = setting.clean(value);
         self.edit(i).values.insert(setting.key.to_owned(), value);
+    }
+
+    /// Whether the player dragged the module from where it starts.
+    pub fn moved(&self, i: usize) -> bool {
+        self.module(i).is_some_and(|m| m.place.is_some())
     }
 
     /// The module's place in the top-left stack, until it's dragged out of it.

@@ -328,7 +328,11 @@ pub fn draw(
     for i in order {
         let mut place = |size: [i32; 2]| {
             if c.stacked(i).is_none() {
-                return c.position(i, size, hud);
+                let [x, y] = c.position(i, size, hud);
+                // Keystrokes starts at the stack's side: under a long stack, not over it.
+                let below = MODULES[i].id == "keystrokes" && !c.moved(i) && stack_y > MARGIN;
+                let lowest = (hud[1] - size[1]).max(0);
+                return [x, if below { y.max(stack_y).min(lowest) } else { y }];
             }
             let at = [MARGIN, stack_y];
             stack_y += size[1] + STACK_GAP;
