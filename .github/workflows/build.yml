@@ -113,6 +113,8 @@ jobs:
       # servers and the mod SDK know which Horizon this is.
       RUSTFLAGS: -C target-feature=+crt-static
       HORIZON_VERSION: nightly-${{ needs.source.outputs.date }}
+      # The source archive has no .git, and git would answer with this repository's commit instead.
+      HORIZON_GAME_BUILD_ID: ${{ needs.source.outputs.commit }}
       COMMIT: ${{ needs.source.outputs.commit }}
       DATE: ${{ needs.source.outputs.date }}
       RUST: ${{ needs.source.outputs.rust }}
