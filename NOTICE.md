@@ -9,7 +9,8 @@ the Horizon Team doesn't support it: report problems to
 
 What Amethyst changes:
 
-- the name and icon on the game's windows, start screen and title screen
+- the name and icon on the game's windows, start screen and title screen, and an A for the H on the
+  loading screen
 - Amethyst Voice Chat (MIT, by 3aiya) is built into the game
 - Horizon's anonymous "I'm playing" ping is taken out, so this build isn't counted as Horizon's own
 - the links for reporting problems and for the launcher lead to Amethyst
