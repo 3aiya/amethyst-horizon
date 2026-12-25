@@ -87,7 +87,8 @@ jobs:
           if diff work/Cargo.lock.before work/src/Cargo.lock | grep '^<'; then
             echo "::error::Horizon's own locked crates changed"; exit 1
           fi
-          tar czf work/amethyst-horizon-source.tar.gz -C work --transform 's,^src,amethyst-horizon,' src
+          # In name order: Windows' tar makes CLAUDE.md, a link to AGENTS.md, only when that is there already.
+          tar czf work/amethyst-horizon-source.tar.gz --sort=name -C work --transform 's,^src,amethyst-horizon,' src
       - uses: actions/upload-artifact@v4
         if: steps.pick.outputs.build == 'true'
         with:
