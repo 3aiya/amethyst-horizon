@@ -131,9 +131,9 @@ jobs:
           set -euo pipefail
           tar --force-local -xzf work/source/amethyst-horizon-source.tar.gz -C work
           rustup toolchain install "$RUST" --profile minimal
-      - name: Test Amethyst's own crates against this Horizon
+      - name: Test the voice chat against this Horizon
         working-directory: work/amethyst-horizon
-        run: cargo "+$RUST" test --locked -p amethyst-voice -p amethyst-bridge -p amethyst-client
+        run: cargo "+$RUST" test --locked -p amethyst-voice
       - name: Build the game
         working-directory: work/amethyst-horizon
         run: |

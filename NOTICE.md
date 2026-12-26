@@ -12,9 +12,6 @@ What Amethyst changes:
 - the name and icon on the game's windows, start screen and title screen, and an A for the H on the
   loading screen
 - Amethyst Voice Chat (MIT, by 3aiya) is built into the game
-- Amethyst Client (by 3aiya) is built into the game: HUD modules, macros, a styled scoreboard, chat
-  tweaks and automatic login on the Amethyst Community's servers
-- a server's resource packs can stay loaded after leaving it, so rejoining needs no reload
 - Horizon's anonymous "I'm playing" ping is taken out, so this build isn't counted as Horizon's own
 - the links for reporting problems and for the launcher lead to Amethyst
 

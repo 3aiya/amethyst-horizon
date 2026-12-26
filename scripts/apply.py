@@ -3,8 +3,7 @@
   apply.py SOURCE VOICE
 
 SOURCE is Horizon's `horizon-source.tar.gz`, unpacked; VOICE a checkout of
-amethyst-voice-chat. Applies patches/, the icons, Amethyst Client
-(crates/) and the built-in voice chat.
+amethyst-voice-chat. Applies patches/, the icons and the built-in voice chat.
 Anything upstream moved makes this fail rather than build something half done.
 """
 import json
@@ -31,7 +30,7 @@ def replace_once(text, old, new, what):
 def patches(source):
     for patch in sorted((ROOT / "patches").glob("*.patch")):
         # A source tree in no repository of its own: keep git from finding one above it.
-        done = subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--verbose", str(patch)], cwd=source,
+        done = subprocess.run(["git", "apply", "--verbose", str(patch)], cwd=source,
                               env={**__import__("os").environ, "GIT_CEILING_DIRECTORIES": str(source.parent)})
         if done.returncode:
             sys.exit(f"{patch.name} no longer applies to this Horizon; update it by hand")
@@ -43,14 +42,6 @@ def icons(source):
         if not (source / dest).is_file():
             sys.exit(f"Horizon has no {dest} any more")
         shutil.copyfile(ROOT / "icons" / name, source / dest)
-    shutil.copyfile(ROOT / "icons" / "watermark.png",
-                    source / "crates/horizon-client/assets/horizon/textures/gui/amethyst_watermark.png")
-
-
-def crates(source):
-    """Amethyst Client and what it shares with the engine, as crates of the game."""
-    for name in ("bridge", "client"):
-        shutil.copytree(ROOT / "crates" / name, source / "amethyst" / name)
 
 
 def voice_chat(source, voice):
@@ -101,8 +92,6 @@ def language(source, voice):
     strings[about] = ("Amethyst Horizon: a modified build of Horizon, by the Horizon Team and its contributors "
                       "(LGPL-3.0-or-later). " + strings[about])
     strings.update(ours)
-    strings["amethyst_client.key.category"] = "Amethyst Client"
-    strings["amethyst_client.key.menu"] = "Open the menu"
     write(path, json.dumps(strings, ensure_ascii=False, indent=2) + "\n")
 
 
@@ -112,7 +101,6 @@ if __name__ == "__main__":
     source, voice = (pathlib.Path(a).resolve() for a in sys.argv[1:])
     patches(source)
     icons(source)
-    crates(source)
     voice_chat(source, voice)
     language(source, voice)
     print("applied")
